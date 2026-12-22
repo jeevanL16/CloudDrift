@@ -1,0 +1,40 @@
+{
+  "label": "DEMO / FIXTURE",
+  "identity": {
+    "account": "111122223333",
+    "partition": "aws",
+    "profile": "fixture-scanner",
+    "arn": "arn:aws:iam::111122223333:role/fixture-auditor",
+    "principal_id": "AROAEXAMPLEAUDITOR001"
+  },
+  "remediator": {
+    "account": "111122223333",
+    "partition": "aws",
+    "profile": "fixture-remediator",
+    "arn": "arn:aws:iam::111122223333:role/fixture-remediator",
+    "principal_id": "AROAEXAMPLEREMED0001"
+  },
+  "region": "eu-west-2",
+  "event_region": "us-east-1",
+  "role": {
+    "id": "AROAEXAMPLEISOLATED01",
+    "arn": "arn:aws:iam::111122223333:role/clouddrift-lab/fixture-isolated",
+    "name": "fixture-isolated"
+  },
+  "group": {
+    "id": "sg-0a1b2c3d4e5f67890",
+    "vpc": "vpc-0123456789abcdef0",
+    "name": "fixture-isolated-network"
+  },
+  "added_policy": "fixture-unexpected-read",
+  "event_actor": {
+    "type": "AssumedRole",
+    "arn": "arn:aws:sts::111122223333:assumed-role/fixture-lab-operator/offline-session",
+    "accountId": "111122223333",
+    "sessionContext": {
+      "sessionIssuer": {
+        "arn": "arn:aws:iam::111122223333:role/fixture-lab-operator"
+      }
+    }
+  }
+}

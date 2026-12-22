@@ -1,0 +1,73 @@
+- id: CD-IAM-001
+  evaluator: broad
+  kinds: [iam.role, iam.user, iam.group, iam.policy]
+  severity: critical
+  description: Broad IAM allow grant
+  guidance: Review conditions, boundaries and the role or user workflow before removing grants.
+- id: CD-IAM-002
+  evaluator: widening
+  kinds: [iam.role, iam.user, iam.group, iam.policy]
+  severity: high
+  description: Broadened IAM action or resource patterns
+  guidance: Review the policy change and confirm required actions with scoped simulation.
+- id: CD-IAM-003
+  evaluator: trust
+  kinds: [iam.role]
+  severity: high
+  description: Broadened role trust or changed trust restrictions
+  guidance: Review principals and conditions with the role owner.
+- id: CD-IAM-004
+  evaluator: introduced
+  kinds: [iam.role, iam.user, iam.group]
+  severity: medium
+  description: Added IAM policy association or inline policy
+  guidance: Review the exact association and validate the expected role behavior.
+- id: CD-IAM-005
+  evaluator: boundary
+  kinds: [iam.role, iam.user]
+  severity: high
+  description: Permissions boundary changed
+  guidance: Review boundary assignments and documents with the IAM owner.
+- id: CD-IAM-006
+  evaluator: managed
+  kinds: [iam.role, iam.user, iam.group, iam.policy]
+  severity: medium
+  description: Managed policy default changed
+  guidance: Assess all affected identities before changing a shared policy.
+- id: CD-IAM-007
+  evaluator: membership
+  kinds: [iam.user]
+  severity: medium
+  description: IAM user group membership changed
+  guidance: Review inherited group policies and confirm the membership change.
+- id: CD-SG-001
+  evaluator: sensitive
+  kinds: [ec2.security-group]
+  severity: high
+  description: Broad-source ingress on a sensitive port
+  guidance: Confirm intended sources and review removal of any unexpected exact rule.
+  parameters:
+    cidrs: [0.0.0.0/0, "::/0"]
+    sensitive_ports: [22, 3389]
+- id: CD-SG-002
+  evaluator: ingress
+  kinds: [ec2.security-group]
+  severity: high
+  description: Broad ingress protocol or port range
+  guidance: Review the direction, endpoint and scope of the exact rule.
+  parameters:
+    cidrs: [0.0.0.0/0, "::/0"]
+    range_threshold: 1024
+- id: CD-SG-003
+  evaluator: sg_change
+  kinds: [ec2.security-group]
+  severity: medium
+  description: Unexpected security group rule changes
+  guidance: Review added and removed semantic rules with the network owner.
+- id: CD-BASE-001
+  evaluator: lifecycle
+  kinds: [iam.role, iam.user, iam.group, iam.policy, ec2.security-group]
+  severity: info
+  description: Resource baseline status
+  guidance: Review collection scope and approve a new revision only if intended.
+

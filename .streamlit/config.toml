@@ -1,0 +1,17 @@
+[server]
+address = "127.0.0.1"
+headless = true
+enableCORS = true
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#166f73"
+backgroundColor = "#f8fafc"
+secondaryBackgroundColor = "#eaf0f5"
+textColor = "#172536"
+font = "sans serif"
+

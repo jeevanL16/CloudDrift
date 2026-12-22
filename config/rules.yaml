@@ -1,0 +1,9 @@
+# Merge parameters or overrides by rule ID. Unlisted rules retain defaults.
+- id: CD-SG-001
+  parameters:
+    sensitive_ports: [22, 3389]
+    cidrs: [0.0.0.0/0, "::/0"]
+- id: CD-SG-002
+  parameters:
+    range_threshold: 1024
+

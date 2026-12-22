@@ -1,0 +1,15 @@
+# Copy to local.yaml and use a profile you already authenticated externally.
+profiles:
+  - name: default
+    services: [iam, ec2]
+    # expected_account: Supply a quoted 12-digit account ID for a safety check.
+    # bootstrap_region: Use this for profiles without a Region in other partitions.
+    # regions: Omit for enabled Regions. Set a YAML list to select a subset.
+    # iam_event_regions: Optionally override the partition IAM lookup Region list.
+trail:
+  days: 7
+  max_pages: 20
+  # event_names: Optionally supply the precise CloudTrail event names to retain.
+# rules: rules.yaml
+# Leave lab absent for inventory, baseline, drift and Event History.
+
