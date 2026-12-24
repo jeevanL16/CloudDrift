@@ -1,6 +1,7 @@
 """Production AWS adapters exercised through Botocore Stubber."""
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -349,3 +350,28 @@ def test_live_service_correlates_paginated_stored_event(drifted, sdk, tmp_path):
         )
         assert svc.investigate(finding.id).attribution.confidence == "exact"
         stub.assert_no_pending_responses()
+
+
+def test_default_unbaselined_history_window_is_complete(sdk, tmp_path, monkeypatch):
+    fixture = Fixture()
+    client = sdk("cloudtrail", fixture.region)
+    service = Service(Store(tmp_path, "live"), fixture.config(), StubbedSource(fixture, client))
+    scan = service.scan()
+    finding = next(item for item in scan.findings if item.resource.kind == "ec2.security-group")
+    as_of = scan.end + timedelta(seconds=10)
+    monkeypatch.setattr("clouddrift.service.now", lambda: as_of)
+    monkeypatch.setattr("clouddrift.trail.now", lambda: as_of + timedelta(seconds=2))
+    params = {
+        "StartTime": as_of - timedelta(days=service.config.trail.days),
+        "EndTime": finding.evidence_end,
+        "MaxResults": 50,
+        "LookupAttributes": [
+            {"AttributeKey": "EventSource", "AttributeValue": "ec2.amazonaws.com"}
+        ],
+    }
+    with Stubber(client) as stub:
+        stub.add_response("lookup_events", {"Events": []}, expected_params=params)
+        result = service.investigate(finding.id)
+        stub.assert_no_pending_responses()
+    assert result.attribution.confidence == "unknown"
+    assert result.attribution.coverage[0].complete

@@ -75,6 +75,69 @@ def test_pending_event_can_be_reinvestigated(drifted):
         service.investigate(finding.id, start=now() + timedelta(days=1))
 
 
+def test_unrelated_policy_changes_are_not_attributed_to_inline_addition(drifted):
+    source, _, _, _, scan, finding, _ = drifted
+    coverage = [Coverage(segment="trail:global", count=3, complete=True, seconds=0)]
+    events = [source.event_records[0]]
+    for name, request in (
+        ("PutRolePolicy", {"policyName": "another-inline-policy"}),
+        ("PutRolePermissionsBoundary", {"permissionsBoundary": source.role.arn}),
+    ):
+        events.append(
+            unpack(
+                aws_record(
+                    source,
+                    name=name,
+                    request={"roleName": source.role.name, **request},
+                    time=scan.start,
+                ),
+                source.identity,
+                source.data["event_region"],
+            )
+        )
+    result = correlate(finding, events, coverage, finding.first - timedelta(minutes=1), scan.end)
+    assert result.confidence == "exact"
+    assert [item["event"]["id"] for item in result.candidates] == [events[0].id]
+
+
+def test_opposite_direction_event_is_not_attributed_to_security_group_rule(drifted):
+    source, _, _, _, scan, _, _ = drifted
+    finding = next(item for item in scan.findings if item.rule == "CD-SG-003")
+    correct = next(event for event in source.event_records if event.region == source.region)
+    opposite = correct.model_copy(
+        update={"name": "AuthorizeSecurityGroupEgress", "id": "fixture-egress"}
+    )
+    coverage = [Coverage(segment=f"trail:{source.region}", count=2, complete=True, seconds=0)]
+    result = correlate(finding, [opposite, correct], coverage, correct.time, scan.end)
+    assert result.confidence == "exact"
+    assert [item["event"]["id"] for item in result.candidates] == [correct.id]
+
+
+def test_different_principal_cannot_narrow_incident_window(workflow):
+    source, _, service, _ = workflow
+    source.record(
+        "PutRolePolicy",
+        "iam",
+        source.data["event_region"],
+        {
+            "roleName": source.role.name,
+            "policyName": source.data["added_policy"],
+        },
+    )
+    opener = source.event_records[0]
+    opener = opener.model_copy(update={"time": opener.time - timedelta(microseconds=1)})
+    identity = source.identity
+    source.identity = identity.model_copy(update={"principal_id": "different-fixture"})
+    intervening = service.scan()
+    assert intervening.errors and intervening.start > opener.time
+    source.identity = identity
+    source.introduce(network=False)
+    source.event_records = [opener]
+    scan = service.scan()
+    finding = next(item for item in scan.findings if item.rule == "CD-IAM-004")
+    assert service.investigate(finding.id).attribution.confidence == "exact"
+
+
 def test_event_lookup_throttling_dedup_malformed_and_permissions(drifted, sdk, monkeypatch):
     import boto3
 

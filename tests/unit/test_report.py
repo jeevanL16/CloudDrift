@@ -1,4 +1,9 @@
-from clouddrift.report import sanitize
+import json
+
+import pytest
+
+from clouddrift.model import DriftError
+from clouddrift.report import sanitize, verify_manifest
 
 
 def test_default_scrubs_sensitive_fields_and_credential_shapes():
@@ -25,3 +30,10 @@ def test_public_pseudonyms_are_consistent_within_export():
     assert redacted["resource"]["name"] == redacted["findings"][0]["name"]
     assert redacted["resource"]["name"] != raw["resource"]["name"]
     assert redacted["findings"][0]["severity"] == "high"
+
+
+def test_manifest_rejects_malformed_digest(tmp_path):
+    manifest = {"schema_version": 1, "algorithm": "SHA-256", "files": {"report.json": "123"}}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(DriftError, match="Unsafe"):
+        verify_manifest(tmp_path)

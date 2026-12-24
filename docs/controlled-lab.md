@@ -196,7 +196,7 @@ function AwsJson {
 }
 ```
 
-Once the authorized provisioner session is available, run the following read-only checks. The IAM role lookup must return `NoSuchEntity`, and both EC2 queries must return empty lists. Stop on any other error or collision. The access owner can select a different private CIDR if the selected network conflicts with sandbox addressing policy.
+Once the authorized provisioner session is available, run the following read-only checks. The IAM role lookup must return `NoSuchEntity`, and both EC2 queries must return empty lists. The rendered provisioner policy allows `iam:GetRole` for the exact role name at the root path as well as the expected lab path. In live preflight, AWS evaluated the unused name at the root path. All role writes remain scoped to `/clouddrift-lab/`. Stop on any other error or collision. The access owner can select a different private CIDR if the selected network conflicts with sandbox addressing policy.
 
 ```powershell
 $Scanner = AwsJson sts get-caller-identity --profile clouddrift
@@ -368,11 +368,18 @@ $Finding = @(DriftJson findings list --status open | Where-Object {
 
 ### Investigate, approve, and verify each rollback
 
-Use this procedure once per exercise. If the scan has not observed the change or CloudTrail has not published it, wait and repeat the relevant read. Require one matching finding and confirm the successful event name, actor, time, target and change evidence. If coverage is incomplete or the event is ambiguous, keep that result and investigate further. [CloudTrail Event History](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)
+Use this procedure once per exercise. Require one matching finding and confirm the successful event name, actor, time, target and change evidence. The loop checks for a matching successful event up to seven times, with about eight minutes of waiting plus API time. It stops on ambiguous evidence or incomplete coverage and preserves the last result. Event History delivery can take longer than the retry window. Retain `unknown` if the event is still absent and reopen the investigation later. [CloudTrail Event History](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)
 
 ```powershell
 if ($Finding.Count -ne 1) { throw 'Expected exactly one open finding on the intended target' }
-$Context = DriftJson investigate --finding-id $Finding[0].id
+foreach ($delay in @(0, 15, 30, 60, 120, 120, 120)) {
+  if ($delay) { Start-Sleep -Seconds $delay }
+  $raw = & $DriftExe investigate --finding-id $Finding[0].id --config $Config --data-dir $Data
+  $status = $LASTEXITCODE
+  if ($status -notin @(0, 3)) { throw "Investigation failed with exit $status" }
+  $Context = $raw | ConvertFrom-Json
+  if ($status -eq 3 -or $Context.attribution.confidence -ne 'unknown') { break }
+}
 $Context.attribution | ConvertTo-Json -Depth 20
 $Preview = DriftJson remediate plan --finding-id $Finding[0].id
 $Preview | ConvertTo-Json -Depth 20

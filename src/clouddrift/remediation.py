@@ -305,8 +305,10 @@ class Remediation:
             )
         return baseline
 
-    def plan(self, finding_id):
+    def plan(self, finding_id, *, scan_id=None):
         finding = self.store.get("finding", finding_id, Finding)
+        if scan_id is not None and finding.scan_id != scan_id:
+            raise DriftError("Select the latest observation to preview a rollback")
         target = finding.resource
         scan = self.store.get("scan", finding.scan_id, Scan)
         snapshot = next(part for part in scan.snapshots if part.scope == finding.scope)
@@ -386,6 +388,21 @@ class Remediation:
         if not plan.operation or plan.status == "blocked":
             raise DriftError("This preview does not authorize a mutation")
 
+    def current_finding(self, plan, db=None):
+        latest = self.store.get("finding", plan.finding_id, Finding, db)
+        scan = self.store.get("scan", plan.scan_id, Scan, db)
+        observed = next((item for item in scan.findings if item.id == latest.id), None)
+        if (
+            observed is None
+            or latest.state != "open"
+            or latest.baseline_id != plan.baseline_id
+            or (latest.evidence_end or latest.last) != (observed.evidence_end or observed.last)
+        ):
+            raise DriftError(
+                "The approved observation is no longer current. Review the latest scan."
+            )
+        return latest
+
     def approve(self, plan_id, *, confirmation, operator, reason):
         with self.store.transaction() as db:
             plan = self.store.get("plan", plan_id, Plan, db)
@@ -393,6 +410,7 @@ class Remediation:
             if plan.status != "preview" or not operator.strip() or not reason.strip():
                 raise DriftError("Approval requires a new preview, operator label and reason")
             self.check_baseline(plan.baseline_id, db)
+            self.current_finding(plan, db)
             plan.approval = {
                 "hash": confirmation,
                 "account": plan.target.account,
@@ -439,9 +457,7 @@ class Remediation:
         try:
             self.check_scanner(plan)
             fresh, reader, allow = self.guard(plan.target, plan.scan_principal, plan.lab_principal)
-            finding = self.store.get("finding", plan.finding_id, Finding)
-            if finding.state != "open":
-                raise DriftError("Finding no longer authorizes this plan")
+            finding = self.current_finding(plan)
             if digest(view(fresh, operational=True)) != plan.before_hash or exact_removal(
                 finding, fresh, plan.desired, allow
             ) != (plan.operation, plan.arguments):
@@ -454,6 +470,7 @@ class Remediation:
             with self.store.transaction() as db:
                 self.confirm(plan, confirmation)
                 self.check_baseline(plan.baseline_id, db)
+                self.current_finding(plan, db)
                 called = True
                 result = reader.mutate(plan)
                 plan.execution = {"time": now().isoformat(), "preflight": preview, **result}

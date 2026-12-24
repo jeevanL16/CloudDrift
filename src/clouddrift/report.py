@@ -246,6 +246,20 @@ def sanitize(value, *, public=False, salt=None, key=""):
     return value
 
 
+def plans_for_scan(store, scan, finding_ids):
+    return [
+        plan
+        for plan in store.list("plan", Plan)
+        if plan.finding_id in finding_ids
+        and (
+            plan.scan_id == scan.id
+            or (
+                plan.scan_id is None and scan.end and scan.start <= plan.target.observed <= scan.end
+            )
+        )
+    ]
+
+
 def report_data(store, scan_id):
     scan = store.get("scan", scan_id, Scan)
     findings = []
@@ -256,15 +270,7 @@ def report_data(store, scan_id):
         except DriftError:
             pass
         findings.append(item.model_dump(mode="json"))
-    plans = [
-        plan.model_dump(mode="json")
-        for plan in store.list("plan", Plan)
-        if plan.finding_id in {item.id for item in scan.findings}
-        and (
-            plan.scan_id == scan.id
-            or (plan.scan_id is None and scan.start <= plan.target.observed <= scan.end)
-        )
-    ]
+    plans = plans_for_scan(store, scan, {item.id for item in scan.findings})
     revisions = [
         store.get("baseline", ident, Baseline).model_dump(mode="json", exclude={"snapshot"})
         for ident in sorted(set(scan.baselines.values()))
@@ -274,7 +280,7 @@ def report_data(store, scan_id):
         "mode": "DEMO / FIXTURE" if store.mode == "fixture" else "live",
         "scan": scan.model_dump(mode="json", exclude={"findings"}),
         "findings": findings,
-        "plans": plans,
+        "plans": [plan.model_dump(mode="json") for plan in plans],
         "baseline_revisions": revisions,
         "limitations": [
             "Comparable complete inventory is required for drift and resolution.",
@@ -379,7 +385,10 @@ def export(store, scan_id, format_name, public=False):
 
 def verify_manifest(folder: Path):
     try:
-        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        manifest_path = folder.resolve() / "manifest.json"
+        if manifest_path.is_symlink():
+            raise DriftError("Manifest must be a regular file inside the evidence directory")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest["schema_version"] != 1 or manifest["algorithm"] != "SHA-256":
             raise DriftError("Unsupported manifest schema or algorithm")
         entries = manifest["files"]
@@ -387,6 +396,10 @@ def verify_manifest(folder: Path):
             not isinstance(entries, dict)
             or not entries
             or not set(entries) <= {"report.json", "report.md"}
+            or not all(
+                isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in entries.values()
+            )
         ):
             raise DriftError("Unsafe or empty manifest file list")
         return all(

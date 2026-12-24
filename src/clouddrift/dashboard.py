@@ -9,9 +9,9 @@ from pathlib import Path
 import streamlit as st
 
 from clouddrift.config import load_config
-from clouddrift.model import Baseline, DriftError, Plan, Scan, now
+from clouddrift.model import Attribution, Baseline, DriftError, Finding, Scan, now
 from clouddrift.remediation import Remediation
-from clouddrift.report import export, sanitize
+from clouddrift.report import export, plans_for_scan, sanitize
 from clouddrift.service import Service
 from clouddrift.storage import Store
 
@@ -33,6 +33,7 @@ STYLES = """
     }
     [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
     [data-testid="stDataFrame"] { border-radius: 8px; }
+    [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 """
 
@@ -71,13 +72,17 @@ def coverage(scan, snapshots):
 
 def overview(store, scan, snapshots, findings, history):
     resources = [item for part in snapshots for item in part.resources]
-    counts = Counter(item.severity for item in findings if item.state in {"open", "unknown"})
+    active = [item for item in findings if item.state in {"open", "unknown"}]
+    counts = Counter(item.severity for item in active)
     statuses = Counter(item.state for item in findings)
     cards = st.columns(4)
     cards[0].metric("Resources observed", len(resources))
     cards[1].metric("Open findings", statuses["open"])
     cards[2].metric("Unknown findings", statuses["unknown"])
-    cards[3].metric("Complete scopes", sum(part.complete for part in snapshots))
+    segments = [item for part in snapshots for item in part.coverage]
+    cards[3].metric(
+        "Complete segments", f"{sum(item.complete for item in segments)}/{len(segments)}"
+    )
     if any(not part.complete for part in snapshots) or scan.errors:
         st.warning("Some collection failed. Metrics reflect observed records and may undercount.")
     if snapshots and not resources:
@@ -93,9 +98,9 @@ def overview(store, scan, snapshots, findings, history):
         else:
             st.caption("No open or unknown findings in this selection.")
     with right:
-        st.subheader("Findings by rule")
-        if findings:
-            breakdown = Counter((item.rule, item.title) for item in findings)
+        st.subheader("Active findings by rule")
+        if active:
+            breakdown = Counter((item.rule, item.title) for item in active)
             table(
                 [
                     {"Rule": key, "Finding": title, "Count": count}
@@ -103,7 +108,7 @@ def overview(store, scan, snapshots, findings, history):
                 ]
             )
         else:
-            st.caption("No findings recorded for this selection.")
+            st.caption("No active findings in this selection.")
     st.subheader("Collection coverage")
     coverage(scan, snapshots)
     st.subheader("Baseline revisions")
@@ -252,27 +257,62 @@ def drift(scan, findings):
         st.json(payload(item.evidence), expanded=False)
         changes = [change for change in scan.changes if change.key == item.resource.key]
         if changes:
-            st.subheader("Observed configuration difference")
+            st.subheader("Baseline comparison")
             for change in changes:
-                st.json(payload(change.diff), expanded=False)
+                diff, before, after = st.tabs(("Change list", "Approved baseline", "Observed"))
+                with diff:
+                    table(
+                        [
+                            {
+                                "Path": item["path"],
+                                "Operation": item["op"],
+                                "Before": json.dumps(item["before"], ensure_ascii=False),
+                                "After": json.dumps(item["after"], ensure_ascii=False),
+                            }
+                            for item in payload(change.diff)
+                        ]
+                    )
+                with before:
+                    if change.before is None:
+                        st.caption("The resource was absent from the approved baseline.")
+                    else:
+                        st.json(payload(change.before), expanded=False)
+                with after:
+                    if change.after is None:
+                        st.caption("Complete collection confirmed the resource was absent.")
+                    else:
+                        st.json(payload(change.after), expanded=False)
         else:
             st.caption("A comparable configuration change is unavailable for this finding.")
 
 
-def investigation(service, findings):
+def is_current(store, item):
+    try:
+        return store.get("finding", item.id, Finding).scan_id == item.scan_id
+    except DriftError:
+        return False
+
+
+def investigation(store, service, findings):
     item = choose_finding(findings, "investigation-selection")
     if not item:
         return
-    if service and st.button("Refresh CloudTrail evidence", type="primary"):
-        with st.spinner("Retrieving scoped CloudTrail Event History…"):
-            item = service.investigate(item.id)
+    if service:
+        if not is_current(store, item):
+            st.caption(
+                "This observation is historical. Select its latest scan to refresh evidence."
+            )
+        elif st.button("Refresh CloudTrail evidence", type="primary"):
+            with st.spinner("Retrieving scoped CloudTrail Event History…"):
+                item = service.investigate(item.id, scan_id=item.scan_id)
     st.subheader(f"Confidence · {item.attribution.confidence}")
     st.text(item.attribution.reason)
     if item.attribution.coverage:
         table([payload(record) for record in item.attribution.coverage])
     if item.attribution.candidates:
-        best = item.attribution.candidates[0]
-        st.text(f"Best candidate · {best['event']['name']} · {best['event']['id']}")
+        if item.attribution.confidence in {"exact", "strong"}:
+            best = item.attribution.candidates[0]["event"]
+            st.text(f"Leading candidate · {best['name']} · {best['id']}")
         for candidate in sorted(item.attribution.candidates, key=lambda row: row["event"]["time"]):
             event = candidate["event"]
             with st.expander(f"{event['time']} · {event['name']} · {event['region']}"):
@@ -281,17 +321,22 @@ def investigation(service, findings):
         st.info("No candidate events are recorded for this observation.")
 
 
-def remediation(store, service, findings):
+def remediation(store, service, scan, findings):
     st.info(
         "This view previews and audits lab rollback plans. Review, approval and apply are available through the CLI."
     )
     item = choose_finding(findings, "remediation-selection")
     if not item:
         return
-    if service and st.button("Preview exact rollback", type="primary"):
-        with st.spinner("Reading the target and checking lab eligibility…"):
-            Remediation(service).plan(item.id)
-    plans = [plan for plan in store.list("plan", Plan) if plan.finding_id == item.id]
+    if service and item.state == "open":
+        if not is_current(store, item):
+            st.caption(
+                "This observation is historical. Select its latest scan to preview a rollback."
+            )
+        elif st.button("Preview exact rollback", type="primary"):
+            with st.spinner("Reading the target and checking lab eligibility…"):
+                Remediation(service).plan(item.id, scan_id=item.scan_id)
+    plans = plans_for_scan(store, scan, {item.id})
     if not plans:
         st.caption("No plans have been recorded for this finding.")
     for plan in plans:
@@ -333,17 +378,17 @@ def reports(store, scan):
 
 
 def main():
-    st.set_page_config(page_title="CloudDrift", layout="wide", initial_sidebar_state="expanded")
+    st.set_page_config(page_title="CloudDrift", layout="wide", initial_sidebar_state="auto")
     st.markdown(STYLES, unsafe_allow_html=True)
     mode = os.environ.get("CLOUDDRIFT_UI_MODE", "live")
     with st.sidebar:
         st.title("CloudDrift")
-        if mode == "fixture":
-            st.warning("DEMO / FIXTURE")
-        else:
-            st.success("LIVE · READ ONLY")
         page = st.radio("Workspace", PAGES, label_visibility="collapsed")
     st.title(page)
+    if mode == "fixture":
+        st.badge("DEMO / FIXTURE", color="orange")
+    elif mode == "live":
+        st.badge("STORED AWS SCANS · READ ONLY", color="blue")
     try:
         if mode not in {"fixture", "live"}:
             raise DriftError("Choose live or fixture storage")
@@ -381,8 +426,6 @@ def main():
         findings = []
         for item in scan.findings:
             if item.scope in scopes:
-                from clouddrift.model import Attribution
-
                 try:
                     attribution = store.get("attribution", f"{scan.id}:{item.id}", Attribution)
                     item = item.model_copy(update={"attribution": attribution})
@@ -397,9 +440,9 @@ def main():
         elif page == "Drift Findings":
             drift(scan, findings)
         elif page == "Investigation":
-            investigation(service, findings)
+            investigation(store, service, findings)
         elif page == "Remediation":
-            remediation(store, service, findings)
+            remediation(store, service, scan, findings)
         else:
             reports(store, scan)
     except (DriftError, OSError, sqlite3.Error) as exc:

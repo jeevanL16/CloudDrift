@@ -217,7 +217,7 @@ def lookup_page(store, lane, client, args):
         sleep(uniform(0, min(4, 0.5 * (2**attempt))))
 
 
-def retrieve(store, conn, profile, settings, resource, start, end):
+def retrieve(store, conn, profile, settings, resource, start, end, *, as_of=None):
     statuses = []
     events = {}
     service = "iam" if resource.region == "global" else "ec2"
@@ -233,7 +233,7 @@ def retrieve(store, conn, profile, settings, resource, start, end):
                 errors=[error_label(exc)],
             )
         ]
-    actual_start = max(start, now() - timedelta(days=settings.days))
+    actual_start = max(start, (as_of or now()) - timedelta(days=settings.days))
     for region in regions:
         began = monotonic()
         errors = []
@@ -317,6 +317,8 @@ def correlate(
     policy = evidence.get("policy")
     rule_key = evidence.get("rule_key")
     entry = item.config.get("rules", {}).get(rule_key, {})
+    rule = evidence.get("after") or evidence.get("before") or entry.get("semantic", {})
+    direction = rule.get("direction") if isinstance(rule, dict) else None
     ids = {instance["id"] for instance in entry.get("instances", [])}
     candidates = []
     for event in events:
@@ -348,6 +350,9 @@ def correlate(
                     continue
             elif rule_key and not event.name.startswith(("Authorize", "Modify")):
                 continue
+            if direction and event.name.endswith(("Ingress", "Egress")):
+                if not event.name.endswith(direction.title()):
+                    continue
             reasons = ["Matching security group ID and Region"]
             extra = bool(
                 ids & set(event.details.get("rule_ids", []))
@@ -375,8 +380,21 @@ def correlate(
                 "UpdateAssumeRolePolicy",
             }:
                 continue
-            if finding.rule == "CD-IAM-004" and not event.name.startswith(("Attach", "Put")):
-                continue
+            if finding.rule == "CD-IAM-004":
+                if evidence.get("field") == "inline" and event.name != f"Put{label.title()}Policy":
+                    continue
+                if (
+                    evidence.get("field") == "attachments"
+                    and event.name != f"Attach{label.title()}Policy"
+                ):
+                    continue
+                if not event.name.startswith(("Attach", "Put")):
+                    continue
+                named_policies = event.details.get("policyArn", []) + event.details.get(
+                    "policyName", []
+                )
+                if policy and named_policies and policy not in named_policies:
+                    continue
             if finding.rule == "CD-IAM-005" and not (
                 "PermissionsBoundary" in event.name or "PolicyVersion" in event.name
             ):

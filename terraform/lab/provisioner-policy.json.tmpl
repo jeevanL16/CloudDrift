@@ -2,6 +2,12 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ReadExactLabRoleAtRootPath",
+      "Effect": "Allow",
+      "Action": "iam:GetRole",
+      "Resource": "arn:aws:iam::__ACCOUNT__:role/__PREFIX__-isolated"
+    },
+    {
       "Sid": "ReadExactLabRole",
       "Effect": "Allow",
       "Action": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole"],

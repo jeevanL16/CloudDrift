@@ -283,10 +283,15 @@ class Service:
             )
             return draft
 
-    def investigate(self, finding_id, *, start=None, end=None):
+    def investigate(self, finding_id, *, start=None, end=None, scan_id=None):
+        as_of = now()
         finding = self.store.get("finding", finding_id, Finding)
+        if scan_id is not None and finding.scan_id != scan_id:
+            raise DriftError("Select the latest observation to refresh this investigation")
         scan = self.store.get("scan", finding.scan_id, Scan)
         snapshot = next(item for item in scan.snapshots if item.scope == finding.scope)
+        segment = finding.resource.segment
+        context = snapshot.collector(segment)
         if finding.baseline_id:
             baseline = self.store.get("baseline", finding.baseline_id, Baseline)
             prior = next(
@@ -307,7 +312,11 @@ class Service:
                 ):
                     continue
                 for observed in scan_record.snapshots:
-                    if observed.scope != finding.scope or not observed.complete:
+                    if (
+                        observed.scope != finding.scope
+                        or not observed.complete
+                        or observed.collector(segment).principal != context.principal
+                    ):
                         continue
                     match = next(
                         (r for r in observed.resources if r.key == finding.resource.key), None
@@ -318,7 +327,7 @@ class Service:
                         candidates.append(scan_record.end)
             lower = max([lower, *candidates])
         else:
-            lower = finding.first - timedelta(days=self.config.trail.days)
+            lower = as_of - timedelta(days=self.config.trail.days)
         # Resolved findings retain the original observation boundary.
         upper = finding.evidence_end or finding.last
         if start:
@@ -330,7 +339,6 @@ class Service:
         if self.store.mode == "fixture":
             events, coverage = self.source.events(snapshot.identity, finding.resource, lower, upper)
         else:
-            context = snapshot.collector(finding.resource.segment)
             profile = next((p for p in self.config.profiles if p.name == context.profile), None)
             if not profile:
                 raise DriftError("The scanner profile used for this observation is missing")
@@ -349,6 +357,7 @@ class Service:
                     finding.resource,
                     lower,
                     upper,
+                    as_of=as_of,
                 )
             except AWS_ERRORS as exc:
                 from .model import Coverage

@@ -229,6 +229,28 @@ def test_apply_requires_current_exact_confirmed_state(drifted, guard):
     assert source.mutations == []
 
 
+@pytest.mark.parametrize("reopened", [False, True])
+def test_approval_is_bound_to_one_drift_occurrence(drifted, reopened):
+    source, _, service, _, scan, finding, remedy = drifted
+    preview = remedy.plan(finding.id, scan_id=scan.id)
+    remedy.approve(preview.id, confirmation=preview.hash, operator="reviewer", reason="reviewed")
+    if reopened:
+        source.role.config["inline"].pop(source.data["added_policy"])
+        service.scan()
+        source.introduce(network=False)
+    current = service.scan()
+    assert any(item.id == finding.id and item.state == "open" for item in current.findings)
+    with pytest.raises(DriftError, match="latest observation"):
+        service.investigate(finding.id, scan_id=scan.id)
+    with pytest.raises(DriftError, match="latest observation"):
+        remedy.plan(finding.id, scan_id=scan.id)
+    result = remedy.apply(preview.id, confirmation=preview.hash)
+    if reopened:
+        assert result.status == "aborted" and source.mutations == []
+    else:
+        assert result.verification["status"] == "verified" and len(source.mutations) == 1
+
+
 @pytest.mark.parametrize(
     ("case", "status"),
     [
@@ -328,6 +350,7 @@ def test_dashboard_pages_filters_empty_and_errors(monkeypatch, tmp_path):
     result = demo(Store(tmp_path, "fixture"))
     test.run()
     assert not test.exception and test.metric[0].value == "2"
+    assert test.metric[3].label == "Complete segments" and test.metric[3].value == "2/2"
     test.radio[0].set_value("Resource Inventory").run()
     test.text_input[0].set_value("not-a-resource").run()
     assert any("No resources match" in item.value for item in test.info)
@@ -338,6 +361,12 @@ def test_dashboard_pages_filters_empty_and_errors(monkeypatch, tmp_path):
     for page in dashboard.PAGES:
         test.radio[0].set_value(page).run()
         assert not test.exception, page
+        if page == "Drift Findings":
+            assert [tab.label for tab in test.tabs] == [
+                "Change list",
+                "Approved baseline",
+                "Observed",
+            ]
     test.button[0].click().run()
     assert not test.exception and test.success
     monkeypatch.setenv("CLOUDDRIFT_UI_MODE", "live")

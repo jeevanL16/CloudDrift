@@ -79,8 +79,10 @@ def parser():
     output.add_argument("--format", dest="format_name", choices=("json", "markdown"), required=True)
     output.add_argument("--public", action="store_true", help="Pseudonymize identifying data")
     report_actions.add_parser("check").add_argument("--folder", required=True, type=Path)
-    dash = groups.add_parser("dashboard", help="Start the loopback-only Streamlit application")
+    dash = groups.add_parser("dashboard", help="Start the loopback-only browser console")
     dash.add_argument("--port", type=int, default=8501)
+    dash.add_argument("--assets", type=Path, default=Path("web/dist"), help="Built console assets")
+    dash.add_argument("--legacy", action="store_true", help="Open the previous Streamlit dashboard")
     exercise = groups.add_parser("demo", help="Run the end-to-end offline fixture workflow")
     exercise.add_argument("--fixtures", action="store_true", required=True)
     return cli, shared
@@ -120,6 +122,13 @@ def run(args):
         valid = verify_manifest(args.folder)
         return {"schema_version": 1, "valid": valid}, 0 if valid else 1
     if command == "dashboard":
+        if not args.legacy:
+            from .console import serve
+
+            if not 1024 <= args.port <= 65535:
+                raise DriftError("Select a dashboard port in 1024..65535")
+            serve(args.data_dir, args.mode, args.config, args.port, args.assets)
+            return None, 0
         if not 1024 <= args.port <= 65535:
             raise DriftError("Select a dashboard port in 1024..65535")
         env = {
